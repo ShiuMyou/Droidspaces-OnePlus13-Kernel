@@ -2,7 +2,7 @@
 
 This repository builds the OnePlus 13 kernel source at Linux 6.6.118 with the GKI options listed in the [Droidspaces kernel guide](https://github.com/ravindu644/Droidspaces-OSS/blob/main/Documentation/Kernel-Configuration.md).
 
-GitHub Actions checks out the OnePlus 13 source at a pinned 6.6.118 commit, applies the SYSVIPC kABI patch, enables the guide's GKI options, checks the resulting configuration, and builds `Image.lz4` with LLVM. The patch adjusts the documented SYSVIPC kABI change to fit OnePlus's additional `SLIM_SCHED` entries in `task_struct`. The guide's `CONFIG_CFS_BANDWIDTH` and `CONFIG_CGROUP_PIDS` settings remain disabled to preserve the GKI ABI.
+GitHub Actions checks out the OnePlus 13 source at the OnePlus 13 6.6.118 commit (`e1b346b6b4f4096eb342ae3684838a942fd6f6c4`), applies the SYSVIPC kABI patch, enables the guide's GKI options, checks the resulting configuration, and builds `Image.lz4` with LLVM. The patch adjusts the documented SYSVIPC kABI change to fit OnePlus's additional `SLIM_SCHED` entries in `task_struct`. The guide's `CONFIG_CFS_BANDWIDTH` and `CONFIG_CGROUP_PIDS` settings remain disabled to preserve the GKI ABI.
 
 Run a build from the **Actions** tab with **Build OnePlus 13 Droidspaces kernel** → **Run workflow**. Pushes to `main` that change the build files also start a build. The resulting workflow artifact contains `Image.lz4`, `kernel.config`, and `build-info.txt`.
 

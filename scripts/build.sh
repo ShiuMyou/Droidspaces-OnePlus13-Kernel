@@ -76,5 +76,6 @@ printf '%s\n' \
   "kernel_repo=https://github.com/OnePlusOSS/android_kernel_common_oneplus_sm8750" \
   "kernel_ref=oneplus/sm8750_b_16.0.0_oneplus_13" \
   "kernel_version=6.6.118" \
+  "kernel_commit=$(git -C "$KERNEL_DIR" rev-parse HEAD)" \
   "artifact=Image.lz4 (generic arm64 kernel image; not a flashable boot.img)" \
   > "$PROJECT_DIR/dist/build-info.txt"

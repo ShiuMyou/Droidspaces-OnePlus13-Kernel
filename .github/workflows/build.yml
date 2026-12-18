@@ -34,7 +34,7 @@ jobs:
         run: |
           git init kernel-source
           git -C kernel-source remote add origin https://github.com/OnePlusOSS/android_kernel_common_oneplus_sm8750.git
-          git -C kernel-source fetch --depth 1 origin 65b954a773b183a9999b06bb1b2f921f12eaaf11
+          git -C kernel-source fetch --depth 1 origin e1b346b6b4f4096eb342ae3684838a942fd6f6c4
           git -C kernel-source checkout --detach FETCH_HEAD
           test "$(sed -n '4p' kernel-source/Makefile | tr -cd '0-9')" = 118
 
