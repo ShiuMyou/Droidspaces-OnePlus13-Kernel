@@ -1,0 +1,169 @@
+From 0000000000000000000000000000000000000002 Mon Sep 17 00:00:00 2001
+From: ShiuMyou <ShiuMyou@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 16:25:00 +0000
+Subject: [PATCH] arm64: module: bound oplus_bsp_sched_assist DDL hit history
+
+The vendor oplus_bsp_sched_assist.ko indexes ddl_sdata[PID_MAX_DEFAULT]
+with the raw task PID in update_ddl_hit_history().  When kernel.pid_max is
+raised above PID_MAX_DEFAULT, a task with a larger PID causes an
+out-of-bounds access and, with CONFIG_UBSAN_TRAP, a kernel panic.
+
+While the module is still being formed (relocations and module kallsyms
+ready, before module text is made read-only/executable or published),
+replace the first 16 bytes of update_ddl_hit_history() with an ARM64
+trampoline to a built-in implementation that ignores PIDs outside
+[1, PID_MAX_DEFAULT).  Symbol layout is verified and the module load fails
+closed if the expected symbols cannot be found or patched.
+
+--- a/kernel/module/main.c
++++ b/kernel/module/main.c
+@@ -57,6 +57,11 @@
+ #include <linux/audit.h>
+ #include <linux/cfi.h>
+ #include <linux/debugfs.h>
++#include <linux/threads.h>
++#ifdef CONFIG_ARM64
++#include <asm/barrier.h>
++#include <asm/patching.h>
++#endif
+ #include <uapi/linux/module.h>
+ #include "internal.h"
+ 
+@@ -2770,6 +2775,124 @@
+ 	return err;
+ }
+ 
++#ifdef CONFIG_ARM64
++/*
++ * oplus_bsp_sched_assist.ko's update_ddl_hit_history() indexes
++ * ddl_sdata[PID_MAX_DEFAULT] with the raw task PID.  If userspace raises
++ * kernel.pid_max above PID_MAX_DEFAULT, a task with PID >= PID_MAX_DEFAULT
++ * triggers an out-of-bounds access; with CONFIG_UBSAN_TRAP this is a panic.
++ *
++ * Redirect the vendor function to a bounds-checked implementation while the
++ * module is still being formed: relocations and module kallsyms are ready,
++ * but module text has not been published or executed yet.
++ */
++struct ddl_sinfo_data_compat {
++	char comm[TASK_COMM_LEN];
++	u64 hit;
++};
++
++static struct ddl_sinfo_data_compat *ddl_sdata_ptr;
++
++static void update_ddl_hit_history_new(struct task_struct *p)
++{
++	struct ddl_sinfo_data_compat *entry;
++
++	if (!p || !ddl_sdata_ptr || p->pid <= 0 || p->pid >= PID_MAX_DEFAULT)
++		return;
++
++	entry = &ddl_sdata_ptr[p->pid];
++	if (!entry->comm[0] || strncmp(p->comm, entry->comm, strlen(p->comm))) {
++		memset(entry, 0, sizeof(*entry));
++		strscpy(entry->comm, p->comm, TASK_COMM_LEN);
++	}
++	entry->hit++;
++}
++
++static int patch_sched_assist_func(unsigned long old_func, unsigned long new_func)
++{
++	/*
++	 * ARM64 trampoline replacing the first 16 bytes of the function:
++	 *   ldr x16, [pc, #8]   ; 0x58000050
++	 *   br  x16             ; 0xd61f0200
++	 *   .quad new_func
++	 *
++	 * The module is still MODULE_STATE_UNFORMED and cannot be executing,
++	 * so no stop_machine() or atomic text update is needed.
++	 */
++	u32 insns[4] = {
++		0x58000050, 0xd61f0200,
++		lower_32_bits(new_func), upper_32_bits(new_func),
++	};
++	int i, ret;
++
++	if ((old_func & 3) || (new_func & 3))
++		return -EINVAL;
++
++	/* Write the literal and branch before publishing the entry branch. */
++	for (i = 3; i >= 0; i--) {
++		if (i == 1)
++			continue;
++		ret = aarch64_insn_patch_text_nosync((void *)(old_func + i * 4),
++						     insns[i]);
++		if (ret)
++			return ret;
++	}
++	ret = aarch64_insn_patch_text_nosync((void *)(old_func + 4), insns[1]);
++	if (ret)
++		return ret;
++
++	isb();
++	return 0;
++}
++
++static bool module_data_contains(struct module *mod, enum mod_mem_type type,
++				 unsigned long addr)
++{
++	unsigned long start = (unsigned long)mod->mem[type].base;
++	unsigned long end = start + mod->mem[type].size;
++
++	return start && addr >= start && addr < end;
++}
++
++static int hook_sched_assist_module(struct module *mod)
++{
++	unsigned long ddl_sdata, old_func;
++	unsigned long text_start, text_end;
++
++	if (strcmp(mod->name, "oplus_bsp_sched_assist") != 0)
++		return 0;
++
++	ddl_sdata = find_kallsyms_symbol_value(mod, "ddl_sdata");
++	old_func = find_kallsyms_symbol_value(mod, "update_ddl_hit_history");
++	if (!ddl_sdata || !old_func) {
++		pr_err("sched_assist hook: required symbols missing (ddl_sdata=%px, update_ddl_hit_history=%px)\n",
++		       (void *)ddl_sdata, (void *)old_func);
++		return -ENOEXEC;
++	}
++
++	text_start = (unsigned long)mod->mem[MOD_TEXT].base;
++	text_end = text_start + mod->mem[MOD_TEXT].size;
++	if (!text_start || old_func < text_start ||
++	    old_func + 4 * sizeof(u32) > text_end ||
++	    !module_data_contains(mod, MOD_DATA, ddl_sdata)) {
++		pr_err("sched_assist hook: unexpected symbol layout (func=%px, ddl_sdata=%px)\n",
++		       (void *)old_func, (void *)ddl_sdata);
++		return -EINVAL;
++	}
++
++	ddl_sdata_ptr = (struct ddl_sinfo_data_compat *)ddl_sdata;
++	if (patch_sched_assist_func(old_func,
++				    (unsigned long)update_ddl_hit_history_new)) {
++		ddl_sdata_ptr = NULL;
++		pr_err("sched_assist hook: failed to patch update_ddl_hit_history\n");
++		return -EIO;
++	}
++
++	pr_info("sched_assist hook: update_ddl_hit_history patched with PID bounds check\n");
++	return 0;
++}
++#endif
++
+ static int complete_formation(struct module *mod, struct load_info *info)
+ {
+ 	int err;
+@@ -2785,6 +2908,12 @@
+ 	module_bug_finalize(info->hdr, info->sechdrs, mod);
+ 	module_cfi_finalize(info->hdr, info->sechdrs, mod);
+ 
++#ifdef CONFIG_ARM64
++	err = hook_sched_assist_module(mod);
++	if (err)
++		goto out;
++#endif
++
+ 	module_enable_ro(mod, false);
+ 	module_enable_nx(mod);
+ 	module_enable_x(mod);

@@ -13,8 +13,10 @@ case "$version_line" in
   *) echo "Expected Linux 6.6.118, found: $version_line" >&2; exit 1 ;;
 esac
 
-patch_file="$PROJECT_DIR/patches/001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch"
-patch -p1 --forward --batch < "$patch_file"
+for patch_file in "$PROJECT_DIR"/patches/*.patch; do
+  echo "Applying $(basename "$patch_file")"
+  patch -p1 --forward --batch < "$patch_file"
+done
 
 export ARCH=arm64
 export LLVM=1
@@ -77,5 +79,6 @@ printf '%s\n' \
   "kernel_ref=oneplus/sm8750_b_16.0.0_oneplus_13" \
   "kernel_version=6.6.118" \
   "kernel_commit=$(git -C "$KERNEL_DIR" rev-parse HEAD)" \
+  "kernel_patches=$(cd "$PROJECT_DIR/patches" && printf '%s ' *.patch | sed 's/ $//')" \
   "artifact=Image.lz4 (generic arm64 kernel image; not a flashable boot.img)" \
   > "$PROJECT_DIR/dist/build-info.txt"
